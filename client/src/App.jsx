@@ -1199,20 +1199,6 @@ function AboutPage({ setPage }) {
           ))}
         </div>
 
-        <div className="team-section reveal">
-          <div className="eyebrow">The Team</div>
-          <h2 className="section-h2" style={{ marginTop:8 }}>The people behind LegalEase</h2>
-          <div className="team-grid">
-            {team.map((t,i) => (
-              <div className="team-card" key={i}>
-                <div className="team-avatar" style={{ background:t.color, color:t.tc }}>{t.init}</div>
-                <div className="team-name">{t.name}</div>
-                <div className="team-role">{t.role}</div>
-              </div>
-            ))}
-          </div>
-        </div>
-
         <div className="cta-section reveal" style={{ borderRadius:'var(--r-xl)', marginTop:0 }}>
           <h2 className="cta-h2" style={{ fontSize:'clamp(26px,3.5vw,40px)' }}>Join us on our mission</h2>
           <p className="cta-sub">Try LegalEase free — no credit card required.</p>
