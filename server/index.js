@@ -126,7 +126,7 @@ app.post("/login", async (req, res) => {
 
 // ✅ GOOGLE AI CLIENT (GEMINI)
 const genAI = new GoogleGenerativeAI(process.env.GOOGLE_API_KEY);
-const model = genAI.getGenerativeModel({ model: " process.env.GEMINI_MODEL || "gemini-3.6-flash"" });
+const model = genAI.getGenerativeModel({ model: process.env.GEMINI_MODEL || "gemini-2.5-flash-lite" });
 
 // ✅ COMMON PROMPT BUILDER
 const buildPrompt = (legalText) => `
