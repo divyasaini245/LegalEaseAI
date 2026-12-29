@@ -20,8 +20,24 @@ connectDB();
 const app = express();
 const upload = multer({ dest: "uploads/" });
 
-// ✅ MIDDLEWARE
-app.use(cors());
+// ✅ MIDDLEWARE (CORS + PREFLIGHT)
+const allowedOrigins = process.env.ALLOWED_ORIGINS
+  ? process.env.ALLOWED_ORIGINS.split(",").map((s) => s.trim()).filter(Boolean)
+  : null;
+
+const corsOptions = {
+  origin: (origin, cb) => {
+    if (!origin || !allowedOrigins || allowedOrigins.includes(origin)) {
+      return cb(null, true);
+    }
+    return cb(new Error("Not allowed by CORS"));
+  },
+  methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+  allowedHeaders: ["Content-Type", "Authorization"],
+};
+
+app.use(cors(corsOptions));
+app.options("*", cors(corsOptions));
 app.use(express.json());
 
 // ✅ LOG ALL REQUESTS
@@ -124,15 +140,82 @@ app.post("/login", async (req, res) => {
   }
 });
 
-// ✅ GOOGLE AI CLIENT (GEMINI)
+// ✅ GOOGLE AI CLIENT (GEMINI) + RETRY & FALLBACK
 const genAI = new GoogleGenerativeAI(process.env.GOOGLE_API_KEY);
-const model = genAI.getGenerativeModel({ model: process.env.GEMINI_MODEL || "gemini-2.5-flash-lite" });
+
+const PRIMARY_MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash-lite";
+const FALLBACK_MODELS = (
+  process.env.GEMINI_FALLBACK_MODELS || "gemini-2.5-flash,gemini-2.5-flash-lite"
+)
+  .split(",")
+  .map((m) => m.trim())
+  .filter(Boolean);
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const getStatusCode = (err) => {
+  if (typeof err?.status === "number") return err.status;
+  const msg = String(err?.message || "");
+  const match = msg.match(/\[(\d{3})\s*\]/);
+  return match ? Number(match[1]) : null;
+};
+
+const isRetryableError = (err) => {
+  const status = getStatusCode(err);
+  return status === 503 || status === 429 || status === 500;
+};
+
+async function generateWithRetry(prompt, { maxRetriesPerModel = 2 } = {}) {
+  const modelsToTry = [...new Set([PRIMARY_MODEL, ...FALLBACK_MODELS])];
+  let lastError = null;
+
+  for (const modelName of modelsToTry) {
+    const currentModel = genAI.getGenerativeModel({ model: modelName });
+
+    for (let attempt = 0; attempt <= maxRetriesPerModel; attempt++) {
+      try {
+        const result = await currentModel.generateContent(prompt);
+        const response = await result.response;
+        return response.text();
+      } catch (err) {
+        lastError = err;
+        const status = getStatusCode(err);
+
+        // Model not found / unsupported -> move to next fallback model immediately
+        if (status === 404) {
+          console.warn(`Model ${modelName} returned 404, trying next fallback...`);
+          break;
+        }
+
+        // Auth error -> don't retry
+        if (status === 401 || status === 403) {
+          throw err;
+        }
+
+        if (isRetryableError(err) && attempt < maxRetriesPerModel) {
+          const delayMs = 1000 * Math.pow(2, attempt); // 1s, 2s
+          console.warn(
+            `Gemini ${status} on ${modelName}, retrying in ${delayMs}ms (attempt ${attempt + 1}/${maxRetriesPerModel})...`
+          );
+          await sleep(delayMs);
+          continue;
+        }
+
+        // Exhausted retries for this model -> try next fallback model
+        break;
+      }
+    }
+  }
+
+  throw lastError;
+}
 
 // ✅ COMMON PROMPT BUILDER
 const buildPrompt = (legalText) => `
 You are a legal assistant AI.
 
-Analyze the following legal text and give the response in this exact format:
+Analyze the following legal text and give the response in this exact format.
+Do NOT use markdown bold asterisks (**). Use plain text only.
 
 SUMMARY:
 Write a short plain-English summary.
@@ -177,15 +260,13 @@ app.post("/upload-pdf", authMiddleware, upload.single("pdf"), async (req, res) =
     }
 
     const prompt = buildPrompt(extractedText);
-    const result = await model.generateContent(prompt);
-    const response = await result.response;
-    const simplifiedText = response.text();
+    const simplifiedText = await generateWithRetry(prompt);
 
     const savedDocument = await Document.create({
-  userId: req.user.id,
-  originalText: extractedText,
-  simplifiedText: simplifiedText,
-});
+      userId: req.user.id,
+      originalText: extractedText,
+      simplifiedText,
+    });
 
     res.json({
       message: "PDF analyzed and saved successfully",
@@ -194,6 +275,15 @@ app.post("/upload-pdf", authMiddleware, upload.single("pdf"), async (req, res) =
     });
   } catch (err) {
     console.error("PDF ERROR:", err);
+    const status = getStatusCode(err);
+
+    if (status === 503 || status === 429) {
+      return res.status(status).json({
+        error: "AI service is busy right now. Please try again in a few seconds.",
+        details: err.message || err,
+      });
+    }
+
     res.status(500).json({
       error: "PDF processing failed",
       details: err.message || err,
@@ -228,17 +318,15 @@ app.post("/simplify-text", authMiddleware, async (req, res) => {
 
   try {
     const prompt = buildPrompt(text);
-    const result = await model.generateContent(prompt);
-    const response = await result.response;
-    const simplifiedText = response.text();
+    const simplifiedText = await generateWithRetry(prompt);
 
     console.log("Simplified text:", simplifiedText);
 
     const savedDocument = await Document.create({
-  userId: req.user.id,
-  originalText: text,
-  simplifiedText: simplifiedText,
-});
+      userId: req.user.id,
+      originalText: text,
+      simplifiedText,
+    });
 
     res.json({
       message: "Text simplified and saved successfully",
@@ -247,6 +335,15 @@ app.post("/simplify-text", authMiddleware, async (req, res) => {
     });
   } catch (err) {
     console.error("AI / DB ERROR:", err);
+    const status = getStatusCode(err);
+
+    if (status === 503 || status === 429) {
+      return res.status(status).json({
+        error: "AI service is busy right now. Please try again in a few seconds.",
+        details: err.message || err,
+      });
+    }
+
     res.status(500).json({
       error: "AI or database error",
       details: err.message || err,
@@ -274,9 +371,9 @@ app.delete("/documents/:id", authMiddleware, async (req, res) => {
     const { id } = req.params;
 
     const deletedDoc = await Document.findOneAndDelete({
-  _id: id,
-  userId: req.user.id,
-});
+      _id: id,
+      userId: req.user.id,
+    });
 
     if (!deletedDoc) {
       return res.status(404).json({ message: "Document not found" });
