@@ -143,9 +143,9 @@ app.post("/login", async (req, res) => {
 // ✅ GOOGLE AI CLIENT (GEMINI) + RETRY & FALLBACK
 const genAI = new GoogleGenerativeAI(process.env.GOOGLE_API_KEY);
 
-const PRIMARY_MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash-lite";
+const PRIMARY_MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
 const FALLBACK_MODELS = (
-  process.env.GEMINI_FALLBACK_MODELS || "gemini-2.5-flash,gemini-2.5-flash-lite"
+  process.env.GEMINI_FALLBACK_MODELS || "gemini-3.5-flash-lite,gemini-3.6-flash"
 )
   .split(",")
   .map((m) => m.trim())
